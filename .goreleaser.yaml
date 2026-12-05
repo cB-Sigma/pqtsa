@@ -1,0 +1,117 @@
+version: 2
+
+project_name: pqtsa
+
+before:
+  hooks:
+    - go mod tidy
+    - go test ./...
+
+builds:
+  - main: ./cmd/pqtsa
+    binary: pqtsa
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos: [linux, darwin, windows, freebsd]
+    goarch: [amd64, arm64, arm]
+    goarm: ["7"]
+    ignore:
+      - { goos: darwin, goarch: arm }
+      - { goos: windows, goarch: arm }
+      - { goos: freebsd, goarch: arm }
+
+archives:
+  - # No version in the name, so .../releases/latest/download/<name> always works.
+    name_template: >-
+      {{ .ProjectName }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+      - packaging/*
+
+checksum:
+  name_template: checksums.txt
+
+sboms:
+  - artifacts: archive
+
+signs:
+  # Keyless signing through GitHub Actions' OIDC identity.
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--new-bundle-format", "--bundle=${signature}", "${artifact}", "--yes"]
+    artifacts: checksum
+
+nfpms:
+  - package_name: pqtsa
+    homepage: https://github.com/cB-Sigma/pqtsa
+    maintainer: "[cB]-Sigma <sigma@codebuckets.in>"
+    description: Post-quantum time-stamp authority (RFC 3161, ML-DSA) and evidence records (RFC 4998).
+    license: Apache-2.0
+    formats: [deb, rpm, apk]
+    bindir: /usr/bin
+    scripts:
+      postinstall: packaging/postinstall.sh
+    contents:
+      - src: packaging/pqtsa.service
+        dst: /usr/lib/systemd/system/pqtsa.service
+      - src: packaging/pqtsa.env
+        dst: /etc/pqtsa/pqtsa.env
+        type: config|noreplace
+      - dst: /etc/pqtsa
+        type: dir
+        file_info:
+          mode: 0755
+
+dockers:
+  - image_templates: ["ghcr.io/cb-sigma/pqtsa:{{ .Version }}-amd64"]
+    use: buildx
+    goarch: amd64
+    dockerfile: packaging/Dockerfile
+    build_flag_templates: ["--platform=linux/amd64"]
+  - image_templates: ["ghcr.io/cb-sigma/pqtsa:{{ .Version }}-arm64"]
+    use: buildx
+    goarch: arm64
+    dockerfile: packaging/Dockerfile
+    build_flag_templates: ["--platform=linux/arm64"]
+
+docker_manifests:
+  - name_template: "ghcr.io/cb-sigma/pqtsa:{{ .Version }}"
+    image_templates: &images
+      - "ghcr.io/cb-sigma/pqtsa:{{ .Version }}-amd64"
+      - "ghcr.io/cb-sigma/pqtsa:{{ .Version }}-arm64"
+  - name_template: "ghcr.io/cb-sigma/pqtsa:latest"
+    image_templates: *images
+    skip_push: auto
+
+docker_signs:
+  - cmd: cosign
+    args: ["sign", "${artifact}@${digest}", "--yes"]
+    artifacts: manifests
+
+release:
+  prerelease: auto
+  footer: |
+    **Verify before you trust.** Every file is in `checksums.txt`, signed keylessly by this repository's release workflow:
+
+    ```sh
+    cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+      --certificate-identity-regexp '^https://github\.com/cB-Sigma/pqtsa/\.github/workflows/release\.yml@refs/tags/v' \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+      --certificate-github-workflow-repository cB-Sigma/pqtsa --certificate-github-workflow-trigger push
+    sha256sum --ignore-missing -c checksums.txt
+    gh attestation verify pqtsa_linux_amd64.tar.gz --repo cB-Sigma/pqtsa
+    ```
+
+changelog:
+  use: github
+  filters:
+    exclude: ["^docs:", "^test:", "^ci:"]
